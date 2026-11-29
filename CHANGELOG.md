@@ -2,6 +2,10 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.4] — 2026-11-30
+
+- - refactor: leaderelection isCancellationErr 委托 contextx.IsCancellation（pkg#628 消费方迁移）——与 workflow 逐字双生判定收敛，workflow#61/#108 分类口径注释保留。连带地板波：logx v0.14.0 / pkg v0.65.0。
+
 ## [v0.3.3] — 2026-11-23
 
 - build: 依赖地板对齐（矩阵地板波次）——新地板：github.com/oekit/logx v0.12.1 github.com/oekit/pkg v0.60.0 。零行为变化；已发布产物的 go.mod 地板此前滞后于矩阵登记版本，本版把新地板焊进已发布产物。
