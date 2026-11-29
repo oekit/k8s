@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/oekit/logx"
+	"github.com/oekit/pkg/contextx"
 	pkgerrors "github.com/oekit/pkg/errors"
 	"github.com/oekit/pkg/stringx"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -263,8 +264,11 @@ func (r *renewRecorder) Update(ctx context.Context, ler resourcelock.LeaderElect
 
 // isCancellationErr 判断错误链是否含 context 取消类 sentinel（workflow#61
 // 分类口径：Canceled 与 DeadlineExceeded 同属取消类副作用，#108）。
+// 单源委托 contextx.IsCancellation（2026-11-30 深挖审计收编，pkg#628）——
+// 本函数与 workflow/common.go 的 isCancellationErr 逐字双生（跨仓注释
+// 「完全同口径」对账就此退役）。
 func isCancellationErr(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	return contextx.IsCancellation(err)
 }
 
 // observe 入账一次 create/update 的续约结果：holderIdentity 非空是持有方
