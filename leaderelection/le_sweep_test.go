@@ -292,67 +292,125 @@ func TestRunWithTimeoutShutdownReturnsDeadlineExceeded(t *testing.T) {
 // Check() 报文里的 lease 名，与 LeaseMeta.Name（Lease 资源名）是**两个字段**。
 // 此前未填 ⇒ NewLeaderElector 构造瞬间即以空串调 leaderOff，指标 label 恒为
 // 空串（多 elector/多租户同进程无法区分是谁在选主）。经 client-go 包级
-// MetricsProvider 钩子读出 oekit 实际填的 label 值（SetProvider 全局仅首次
-// 生效，本包其余测试不装 provider；fake 客户端无网络动作）。
+// MetricsProvider 钩子读出 oekit 实际填的 label 值（client-go 的
+// LeaderElector.config 未导出，跨包不可白盒直读，该钩子即其暴露面；
+// fake 客户端无网络动作）。
+//
+// 隔离要点（-race -count=N 同进程重复轮次）：client-go 的 SetProvider 是
+// 进程级一次性钩子——sync.Once 包裹、仅首次调用生效（metrics.go
+// leaderMetricsFactory.setProvider），无法按测试/轮次重置。若每轮重装
+// provider 并新建当轮 recorder，第 2 轮起新 elector 的指标仍写进首轮
+// recorder、当轮 recorder 恒空（本回归曾在重复轮次下因此稳定红）。故
+// provider 进程内只装一次、共用同一事件流，每轮用唯一 LeaseName 归属
+// 本轮事件，历史轮次事件不再干扰断言。
+type sweepMetricEvent struct {
+	on   bool // true = leaderOn，false = leaderOff
+	name string
+}
+
 type sweepMetricRecorder struct {
-	mu   sync.Mutex
-	ons  []string
-	offs []string
+	mu     sync.Mutex
+	events []sweepMetricEvent
 }
 
-func (m *sweepMetricRecorder) On(name string) {
-	m.mu.Lock()
-	m.ons = append(m.ons, name)
-	m.mu.Unlock()
-}
-
-func (m *sweepMetricRecorder) Off(name string) {
-	m.mu.Lock()
-	m.offs = append(m.offs, name)
-	m.mu.Unlock()
-}
+func (m *sweepMetricRecorder) On(name string)  { m.record(true, name) }
+func (m *sweepMetricRecorder) Off(name string) { m.record(false, name) }
 
 func (m *sweepMetricRecorder) SlowpathExercised(string) {}
+
+func (m *sweepMetricRecorder) record(on bool, name string) {
+	m.mu.Lock()
+	m.events = append(m.events, sweepMetricEvent{on: on, name: name})
+	m.mu.Unlock()
+}
+
+// eventsFor 返回指定 lease 名下的有序事件副本。
+func (m *sweepMetricRecorder) eventsFor(name string) []sweepMetricEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]sweepMetricEvent, 0, len(m.events))
+	for _, e := range m.events {
+		if e.name == name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
 
 type sweepMetricProvider struct{ m *sweepMetricRecorder }
 
 func (p sweepMetricProvider) NewLeaderMetric() clientleaderelection.LeaderMetric { return p.m }
 
+var (
+	// provider 进程内只装一次（SetProvider 仅首次生效，见上方隔离要点）。
+	sweepMetricProviderOnce sync.Once
+	sweepMetricLog          = &sweepMetricRecorder{}
+	// sweepLeaseSeq 为每轮生成唯一 LeaseName（同进程 -count 重复轮次）。
+	sweepLeaseSeq atomic.Uint64
+)
+
 func TestLeaderElectionConfigNameFeedsMetricLabel(t *testing.T) {
-	rec := &sweepMetricRecorder{}
-	clientleaderelection.SetProvider(sweepMetricProvider{rec})
+	sweepMetricProviderOnce.Do(func() {
+		clientleaderelection.SetProvider(sweepMetricProvider{sweepMetricLog})
+	})
+	leaseName := fmt.Sprintf("metric-label-%d", sweepLeaseSeq.Add(1))
 	client := fake.NewSimpleClientset()
-	cfg := sweepTestConfig(nil) // LeaseName "app"
+	cfg := sweepTestConfig(func(c *Config) { c.LeaseName = leaseName })
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, client, cfg)
 	}()
-	select {
-	case err := <-done:
-		t.Fatalf("Run returned early: %v", err)
-	case <-time.After(1 * time.Second):
-	}
-	// 行为面：NewLeaderElector 构造瞬间即以 config.Name 调一次 leaderOff
-	// （client-go leaderelection.go），当选时再调 leaderOn——读出指标实际
-	// 收到的 label（client-go 的 LeaderElector.config 字段未导出，跨包不可
-	// 白盒直读，MetricsProvider 钩子即其暴露面）
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	if len(rec.offs) == 0 || rec.offs[0] != cfg.LeaseName {
-		t.Fatalf("leaderOff label = %v, want [%q] (#105: unset Name leaves metric label permanently empty, electors indistinguishable)", rec.offs, cfg.LeaseName)
-	}
-	if len(rec.ons) == 0 || rec.ons[len(rec.ons)-1] != cfg.LeaseName {
-		t.Fatalf("leaderOn label = %v, want [%q] (#105)", rec.ons, cfg.LeaseName)
+	runExited := false
+	defer func() {
+		// 任何退出路径（含断言失败）都等本轮 Run goroutine 完全退出再
+		// 进入下一轮，避免迟到事件/选举循环跨轮残留（-count 同进程重复轮）。
+		cancel()
+		if !runExited {
+			select {
+			case err := <-done:
+				_ = err // 失败路径只等本轮 goroutine 退出；返回值由主断言报告
+			case <-time.After(10 * time.Second):
+				t.Error("Run did not return after ctx cancel")
+			}
+		}
+	}()
+
+	// 可观测契约（不依赖「固定 1s 内构造完成」的脆弱时序假设）：
+	// NewLeaderElector 构造瞬间即以 config.Name 调一次 leaderOff，当选后
+	// 再调 leaderOn（client-go leaderelection.go:112/271）。轮询至本
+	// LeaseName 名下出现「先 Off 后 On」即满足；若 Name 未填（空串），
+	// 事件名恒为空串，本 LeaseName 名下永远无事件 ⇒ 超时失败。
+	deadline := time.Now().Add(10 * time.Second)
+	for !sweepMetricObserved(sweepMetricLog.eventsFor(leaseName)) {
+		if time.Now().After(deadline) {
+			t.Fatalf("metric events for lease %q = %+v, want leaderOff then leaderOn (#105: unset Name leaves metric label permanently empty, electors indistinguishable)",
+				leaseName, sweepMetricLog.eventsFor(leaseName))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
 	select {
 	case err := <-done:
+		runExited = true
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run() = %v, want context.Canceled", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not return after ctx cancel")
 	}
+}
+
+// sweepMetricObserved 判定指定 lease 名的事件流是否呈现契约：首次事件为
+// leaderOff（构造期），其后出现 leaderOn（当选后）。
+func sweepMetricObserved(events []sweepMetricEvent) bool {
+	if len(events) == 0 || events[0].on {
+		return false
+	}
+	for _, e := range events[1:] {
+		if e.on {
+			return true
+		}
+	}
+	return false
 }
