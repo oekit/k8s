@@ -29,6 +29,11 @@ type Config struct {
 	// 其次集群内环境（POD）自动使用 ServiceAccount，最后回退 ~/.kube/config；
 	// in-cluster 试加载失败不截断回退链，自动回退 kubeconfig 并告警（#79）。
 	KubeconfigPath string `yaml:"kubeconfigPath"`
+	// Context 是 kubeconfig 内的 context 名（覆盖 kubeconfig 自带的 current-context）。
+	// 为空时沿用 kubeconfig 当前的 current-context。
+	// 仅在走 kubeconfig 路径时生效——in-cluster 路径没有 context 概念
+	// （ServiceAccount 身份由 Pod 决定，无从选择）。
+	Context string `yaml:"context"`
 	// QPS/Burst 是客户端限流：0 = 未配置（默认 50/100——client-go 默认 5/10
 	// 对 controller 类负载偏保守）；正数 = 覆盖；负值 = 禁用客户端限流
 	// （client-go 契约，迁移自裸 client-go 的 QPS:-1/Burst:-1 场景，#80）。
@@ -83,17 +88,25 @@ func RESTConfig(cfg Config) (*rest.Config, error) {
 	var err error
 	switch {
 	case cfg.KubeconfigPath != "":
-		rc, err = clientcmd.BuildConfigFromFlags("", cfg.KubeconfigPath)
+		// 显式 context 覆盖：kubeconfig 里的 current-context 只是默认值，
+		// 多集群场景常需按名选上下文（与 kubectl --context 同语义）。
+		overrides := &clientcmd.ConfigOverrides{}
+		if cfg.Context != "" {
+			overrides.CurrentContext = cfg.Context
+		}
+		rc, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+			&clientcmd.ClientConfigLoadingRules{ExplicitPath: cfg.KubeconfigPath},
+			overrides).ClientConfig()
 		if err != nil {
 			return nil, pkgerrors.Wrapf(err, "k8s: load kubeconfig %s", cfg.KubeconfigPath)
 		}
-		log.Info("kubeconfig loaded", "path", cfg.KubeconfigPath)
+		log.Info("kubeconfig loaded", "path", cfg.KubeconfigPath, "context", cfg.Context)
 	case os.Getenv("KUBECONFIG") != "":
 		// KUBECONFIG 显式设置 = 显式意图（与 kubectl 同语义），优先于
 		// in-cluster 自动探测：半注入/借壳环境（CI runner Pod、kubectl exec
 		// 残留 export）里挂载的 kubeconfig 才是本进程想用的凭据；反向
 		// （SA token 可读但身份是环境自带 SA）也不会静默用错凭证（#79）。
-		rc, err = loadDefaultKubeconfig()
+		rc, err = loadDefaultKubeconfig(cfg.Context)
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +124,7 @@ func RESTConfig(cfg Config) (*rest.Config, error) {
 			if suspectInCluster {
 				log.Warn("in-cluster config unavailable, falling back to kubeconfig", logx.ErrKey, err)
 			}
-			rc, err = loadDefaultKubeconfig()
+			rc, err = loadDefaultKubeconfig(cfg.Context)
 			if err != nil {
 				if suspectInCluster {
 					return nil, pkgerrors.Wrapf(err, "k8s: in-cluster config (%v) and kubeconfig fallback", inClusterErr)
@@ -184,10 +197,14 @@ func NewDynamicClient(cfg Config) (dynamic.Interface, error) {
 
 // loadDefaultKubeconfig 按默认规则加载 kubeconfig：KUBECONFIG 环境变量
 // （可多路径冒号分隔）→ ~/.kube/config。
-func loadDefaultKubeconfig() (*rest.Config, error) {
+func loadDefaultKubeconfig(contextName string) (*rest.Config, error) {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	overrides := &clientcmd.ConfigOverrides{}
+	if contextName != "" {
+		overrides.CurrentContext = contextName
+	}
 	rc, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
-		loadingRules, &clientcmd.ConfigOverrides{}).ClientConfig()
+		loadingRules, overrides).ClientConfig()
 	if err != nil {
 		return nil, pkgerrors.Wrapf(err, "k8s: no usable kubeconfig (set KUBECONFIG or run in-cluster)")
 	}
