@@ -2,6 +2,10 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.5] — 2026-12-09
+
+- feat(k8s): Config 新增 Context 字段——按名选中 kubeconfig 内的 context（与 kubectl --context 同语义）；显式 kubeconfig 路径与缺省回退链两条路径都透传；未知 context 报错（不静默回落 current-context）。Context 为空时零行为变化。
+
 ## [v0.3.4] — 2026-11-30
 
 - - refactor: leaderelection isCancellationErr 委托 contextx.IsCancellation（pkg#628 消费方迁移）——与 workflow 逐字双生判定收敛，workflow#61/#108 分类口径注释保留。连带地板波：logx v0.14.0 / pkg v0.65.0。
