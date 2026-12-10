@@ -38,4 +38,6 @@
 //	if errors.Is(err, leaderelection.ErrLostLeadership) {
 //	    log.Fatal("lost leadership, exiting for restart")
 //	}
+//
+// 生命周期: Experimental
 package k8s
