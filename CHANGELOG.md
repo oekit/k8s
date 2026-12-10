@@ -2,6 +2,10 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.6] — 2026-12-10
+
+- feat(api-lifecycle): 接入 API 生命周期清单与门禁（--check-compat-doc）（#211）; ci(security): 启用 CodeQL 定时扫描（oekit/oekit#388）（#205）
+
 ## [v0.3.5] — 2026-12-09
 
 - feat(k8s): Config 新增 Context 字段——按名选中 kubeconfig 内的 context（与 kubectl --context 同语义）；显式 kubeconfig 路径与缺省回退链两条路径都透传；未知 context 报错（不静默回落 current-context）。Context 为空时零行为变化。
