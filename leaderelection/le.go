@@ -32,6 +32,8 @@
 //
 // Run 返回后应尽快退出进程，不要复用同一进程以同一 Identity 再入选举
 // （重新参与选主在语义上等同于未退出，等于主动放弃提前释放的价值）。
+//
+// 生命周期: Experimental
 package leaderelection
 
 import (

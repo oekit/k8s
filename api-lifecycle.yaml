@@ -1,0 +1,48 @@
+# k8s API 生命周期清单
+#
+# 口径单源见 oekit/matrix-tools/docs/api-lifecycle-guide.md
+# （三档分级、breaking 定义、since 复算公式、嵌套模块边界与 symbols remove 纪律）。
+#
+# 双面设计（与 redisx / etcdx / httpx 等仓的 api-lifecycle.yaml 同源、独立成册）：
+# 本文件既是「声明面」（每个生产包的稳定性分级 + 定级理由，供消费方与 AI 对齐），
+# 也是「可执行面」（由 matrix-tools 的门禁脚本逐条校验，违反即红）。
+#
+#   1. 清单里登记的每个包，其**包注释标记**必须与本清单的 level 一致——
+#      「文档里写了但代码里没改」的漂移在门禁处变红；
+#   2. 清单必须覆盖**全部生产包**（新增包不登记 = 门禁报「未登记」）；
+#   3. Deprecated 条目必须给 replacement（完整符号路径）且该符号必须真实存在。
+#
+# 为什么清单住本仓、门禁住 matrix-tools：判定逻辑放治理仓，本仓只留声明面
+# （清单 + 包注释标记 + docs/api-compat.md），消费方依赖图不受影响。
+#
+# since 口径（口径书第二节单一公式）：since = 当前级别承诺的起点 =
+# 该包最后一次已公告 breaking 之后的下一个已发布版本；若该包自落地以来从未
+# 有过 breaking，则取该包首次落地的已发布版本。本仓无嵌套模块（仅根 go.mod），
+# 版本线为顶层 vX.Y.Z。定级两把尺：实测下游生产消费方计数 + 历史 breaking
+# 与判据成熟度，两个事实均写入 reason（消费方为零的包默认 Experimental）。
+#
+# 「实测消费方」口径（可复算）：oekit 工作区（/Users/zhangyi/XiaomiMiMoProjects/oekit）
+# 除 k8s 自身外的全部 git 仓，逐仓扫 HEAD 源码里 "github.com/oekit/k8s"
+# 及其子包的 Go import；伞仓 oekit 的 matrix.go 只有 BOM 元数据字符串，
+# 不是 import，不计入。计数单位是「消费方仓数」+「import 文件数」。跨 org
+# 消费方按治理台账口径为零（matrix-tools/scripts/cross_org_consumers.json
+# 登记的候选仓零命中）。
+
+version: 1
+
+packages:
+  # ── 全部 Experimental（2 个）：本仓生产消费方为零，按口径书默认 Experimental ──
+  - pkg: .
+    level: Experimental
+    since: v0.1.0
+    reason: Kubernetes 客户端封装根包（NewClientset/NewDynamicClient 等构造面：显式 kubeconfig → KUBECONFIG 显式意图 → in-cluster 自动 → ~/.kube/config 逐级回退，v0.3.5 增 Config.Context 按名选 context；零可观测性副作用）。按本清单口径实测消费方 0 个仓 0 个 import 文件（org 内 go.mod require 仅伞仓 oekit 的 BOM 一行 v0.3.5，无 import 伴随；matrix.go 元数据字符串不计 import；跨 org 候选仓按治理台账口径零命中）——零生产下游按口径书默认 Experimental，升级风险自负。破坏史：自 v0.1.0 落地以来无已公告 breaking（v0.3.5 Config.Context 字段属 additive 新增、缺省零行为变化，v0.3.1 errors 三形态对位替换文案逐字节同形）⇒ since 取首次落地发布版 v0.1.0。首个真实消费方接手后再评估转 Stable。
+  - pkg: leaderelection
+    level: Experimental
+    since: v0.3.1
+    reason: Kubernetes Lease 选主简化封装（leaderelection.Run 单一入口：kube-controller-manager 同款 leader election 协议，失权经返回值 ErrLostLeadership 上抛、ctx 取消返回 ctx.Err()，失权与取消同窗时失权优先不掩蔽；对 apiserver 仅 Lease get/create/update 权限要求）。按本清单口径实测消费方 0 个仓 0 个 import 文件（口径同根包）——零生产下游默认 Experimental。破坏史：v0.3.0 BREAKING 兑现 #90 弃用承诺删 leaderelection.New（持有 New(...)+自行 le.Run(ctx) 形态改走 leaderelection.Run 单一入口）为最后已公告 breaking；v0.3.1 起收敛/additive（v0.3.2 randomSuffix 迁 pkg 原语 + 错误不再静默、v0.3.4 isCancellationErr 委托 contextx.IsCancellation 单源、v0.3.5 无本包变更）。故 since 记最后 breaking v0.3.0 的下一发布版 v0.3.1。
+
+# 本波无 Deprecated 包，也无已标 // Deprecated: 的导出符号——symbols 段留空。
+# symbol 级退役登记口径（与 packages 段分工）：源码有 // Deprecated: 标记就必须
+# 在此注册 since/remove/reason/replacement 四件套；remove 为承诺删除的最晚版本，
+# 最新顶层 tag ≥ remove 而符号仍在 ⇒ 门禁判红。
+symbols:
