@@ -2,6 +2,12 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.7] — 2026-12-20
+
+- fix: leaderelection.Config 十字段补 yaml 标签（形态对齐根 Config，反射测试逐字段钉住）；Namespace 缺配回退 default 打 WARN 留痕（identity Info 同款 logger，三路径测试钉住）（k8s#240）
+
+关联问题单：k8s#240。
+
 ## [v0.3.6] — 2026-12-10
 
 - feat(api-lifecycle): 接入 API 生命周期清单与门禁（--check-compat-doc）（#211）; ci(security): 启用 CodeQL 定时扫描（oekit/oekit#388）（#205）
