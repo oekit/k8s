@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/oekit/logx v0.15.1
-	github.com/oekit/pkg v0.84.0
+	github.com/oekit/pkg v0.85.0
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0
 	k8s.io/client-go v0.38.0
