@@ -3,10 +3,15 @@ package leaderelection
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/oekit/logx"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -544,5 +549,126 @@ func TestRunReturnsContextCanceledWhenNeverElected(t *testing.T) {
 	// 语义：该回调 = elector 结束，≠ 失权）
 	if !stopped2.Load() {
 		t.Fatal("OnStoppedLeading should fire on elector exit even if never elected")
+	}
+}
+
+// --- #239：Namespace 缺配回退 Warn 留痕 + Config yaml 标签形态对齐 ---
+
+// captureLELog 把 logx 默认 logger 换成内存捕获（与 kitex bootstrap_test 的
+// captureKitexLog 同款），返回消息快照函数。log 是 Delegating logger，
+// SetDefault 换代后自动跟随新实现。
+func captureLELog(t *testing.T) func() []string {
+	t.Helper()
+	h := &captureHandler{}
+	old := logx.Default()
+	logx.SetDefault(logx.NewSlogLogger("k8s-le-test", logx.WithHandler(h)))
+	t.Cleanup(func() { logx.SetDefault(old) })
+	return func() []string {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return append([]string(nil), h.msgs...)
+	}
+}
+
+// captureHandler 记录 Message 的最小 slog.Handler（仅本文件测试用）。
+type captureHandler struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.msgs = append(h.msgs, r.Message)
+	return nil
+}
+
+func (h *captureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *captureHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestNamespaceFallbackWarns #239：Namespace 未配且 POD_NAMESPACE 为空时，
+// 静默回退 "default" 必须打 Warn 留痕——多命名空间集群里 Lease 落错命名
+// 空间此前只有 elector created 一条 Info 带出，无法区分「显式配置」与
+// 「缺配回退」。显式 Namespace 与 POD_NAMESPACE 注入两条路径都不得告警。
+func TestNamespaceFallbackWarns(t *testing.T) {
+	validCfg := func() Config {
+		return Config{
+			LeaseName:        "lease-warn-probe",
+			LeaseDuration:    2 * time.Second,
+			RenewDeadline:    time.Second,
+			RetryPeriod:      200 * time.Millisecond,
+			OnStartedLeading: func(context.Context) {},
+			OnStoppedLeading: func() {},
+		}
+	}
+
+	// 缺配回退：必须 Warn。
+	t.Setenv("POD_NAMESPACE", "")
+	snapshot := captureLELog(t)
+	le, _, err := newElector(fake.NewSimpleClientset(), validCfg())
+	if err != nil {
+		t.Fatalf("newElector: %v", err)
+	}
+	_ = le
+	found := false
+	for _, m := range snapshot() {
+		if strings.Contains(m, "namespace not configured, falling back to default") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected fallback Warn, got %v", snapshot())
+	}
+
+	// POD_NAMESPACE 注入：K8s 环境的标准形态，不告警。
+	t.Setenv("POD_NAMESPACE", "prod-ns")
+	snapshot = captureLELog(t)
+	if _, _, err := newElector(fake.NewSimpleClientset(), validCfg()); err != nil {
+		t.Fatalf("newElector: %v", err)
+	}
+	for _, m := range snapshot() {
+		if strings.Contains(m, "namespace not configured, falling back to default") {
+			t.Fatalf("POD_NAMESPACE injection must not warn: %v", snapshot())
+		}
+	}
+
+	// 显式 Namespace：不告警。
+	logx.SetDefault(logx.NewSlogLogger("k8s-le-test", logx.WithHandler(&captureHandler{})))
+	snapshot = captureLELog(t)
+	cfg := validCfg()
+	cfg.Namespace = "explicit-ns"
+	if _, _, err := newElector(fake.NewSimpleClientset(), cfg); err != nil {
+		t.Fatalf("newElector: %v", err)
+	}
+	for _, m := range snapshot() {
+		if strings.Contains(m, "namespace not configured, falling back to default") {
+			t.Fatalf("explicit namespace must not warn: %v", snapshot())
+		}
+	}
+}
+
+// TestConfigYamlTagsPinned #239：leaderelection.Config 全字段 yaml 标签
+// 形态对齐根仓 k8s.Config（client.go 全带标签）——逐字段用反射核对标签
+// 存在且与字段名 lowerCamelCase 一致，防止后续新增字段漂移回无标签形态。
+func TestConfigYamlTagsPinned(t *testing.T) {
+	typ := reflect.TypeFor[Config]()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		tag := f.Tag.Get("yaml")
+		if tag == "" {
+			t.Errorf("field %s has no yaml tag (config surface drift vs root k8s.Config)", f.Name)
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != tag && name == "" {
+			t.Errorf("field %s: empty yaml key in tag %q", f.Name, tag)
+		}
+		// 期望键 = lowerCamelCase(字段名)：首字母小写，其余原样。
+		want := strings.ToLower(f.Name[:1]) + f.Name[1:]
+		if name != want {
+			t.Errorf("field %s: yaml key = %q, want %q", f.Name, name, want)
+		}
 	}
 }

@@ -65,32 +65,38 @@ const (
 )
 
 // Config 是选主配置。
+//
+// 全字段带 yaml 标签（#239）：与根仓 k8s.Config（client.go，全带标签）保持
+// 同一配置面形态——宿主以 core/config 等解码器统一装配配置结构时，
+// leaderelection.Config 可与其余组件配置同表声明。回调类 func 字段不可经
+// yaml 装配（标签仅作形态对齐，解码器照常跳过）；显式标签同时消除
+// 「未导出/匿名映射名」歧义，语义与字段名一致。
 type Config struct {
 	// LeaseName 必填：Lease 资源名，同一 LeaseName 的副本参与同一场选主。
-	LeaseName string
+	LeaseName string `yaml:"leaseName"`
 	// Namespace 是 Lease 所在命名空间（默认 POD_NAMESPACE 环境变量 → "default"）。
-	Namespace string
+	Namespace string `yaml:"namespace"`
 	// Identity 是候选人标识（默认「hostname_pid_随机后缀」，进程唯一，#100；
 	// Deployment/StatefulSet 场景建议显式传 Pod 名——可读且有稳定的语义
 	// 归属；同主机多进程 / 同 Pod 多容器场景**必须**用默认值或自行保证
 	// 进程唯一，hostname 是主机级标识，两进程同 identity 会让 client-go
 	// 的「租约已被他人持有」判定失效，两副本同时当选）。
-	Identity string
+	Identity string `yaml:"identity"`
 	// LeaseDuration 是租约时长（默认 15s，须大于 RenewDeadline；**必须为
 	// 整秒且 ≥1s**，#101——client-go 把租约按整秒写入 Lease 资源，亚秒值
 	// 被截断为 0 秒 ⇒ 竞争者恒判「租约已过期」⇒ 不同 identity 的两个副本
 	// 同时当选；1500ms 这类非整秒会被截短，对外声明的租约比实际短）。
-	LeaseDuration time.Duration
+	LeaseDuration time.Duration `yaml:"leaseDuration"`
 	// RenewDeadline 是续约窗口（默认 10s；窗口内续约失败即放弃领导权，
 	// 须满足 > RetryPeriod*1.2，见 New 的校验）。
-	RenewDeadline time.Duration
+	RenewDeadline time.Duration `yaml:"renewDeadline"`
 	// RetryPeriod 是重试间隔（默认 2s；client-go 协议要求显著小于
 	// RenewDeadline，否则续约窗口内只有一次重试机会）。
-	RetryPeriod time.Duration
+	RetryPeriod time.Duration `yaml:"retryPeriod"`
 	// OnStartedLeading 必填：当选回调，在独立 goroutine 中运行，应阻塞至
 	// 其入参 ctx 取消（ctx 在失去领导权时被取消）；快速返回不会结束选主，
 	// 只会留下空转的续约循环，单活职责随即失效。
-	OnStartedLeading func(ctx context.Context)
+	OnStartedLeading func(ctx context.Context) `yaml:"onStartedLeading"`
 	// OnStoppedLeading 必填：elector 结束回调——client-go 在 LeaderElector
 	// 退出时无条件触发，不区分退出原因：失去领导权、ctx 取消优雅关停、
 	// 乃至从未当选就退出（client-go 文档明示 "even if it did not start
@@ -98,9 +104,9 @@ type Config struct {
 	// 的返回值为准（ErrLostLeadership）；勿在此回调里无条件 log.Fatal——
 	// 否则非 leader 副本的每次正常关停（滚动发布/缩容）都会以非零码退出。
 	// client-go 的 LeaderElector 要求该回调非 nil，缺失会导致构造失败。
-	OnStoppedLeading func()
+	OnStoppedLeading func() `yaml:"onStoppedLeading"`
 	// OnNewLeader 新leader产生回调（含自己当选；identity 为新 leader 标识）。
-	OnNewLeader func(identity string)
+	OnNewLeader func(identity string) `yaml:"onNewLeader"`
 	// ReleaseOnCancel 控制 ctx 取消（优雅关停）时是否立即释放 Lease
 	// （透传 client-go LeaderElectionConfig.ReleaseOnCancel，默认 false
 	// 保持既有行为）。
@@ -115,7 +121,7 @@ type Config struct {
 	// 启用前提（client-go 明示的安全约束）：取消 ctx 前必须保证受 Lease
 	// 保护的单活逻辑已经完成/排空——释放后继任者可立刻当选，若本副本
 	// 仍有在飞单活逻辑，会出现两个副本同时执行关键路径。
-	ReleaseOnCancel bool
+	ReleaseOnCancel bool `yaml:"releaseOnCancel"`
 }
 
 // newElector 是选主构造内核（Run 与测试消费；历史兼容薄壳 New 已按
@@ -135,6 +141,13 @@ func newElector(client kubernetes.Interface, cfg Config) (*leaderelection.Leader
 		ns = os.Getenv("POD_NAMESPACE")
 	}
 	if ns == "" {
+		// 缺配回退留痕：Namespace 未配且 POD_NAMESPACE 也为空时静默落
+		// "default"，多命名空间集群里 Lease 会落到错误的命名空间（跨环境
+		// 复用清单时最常见），且此前无任何信号区分「显式配 default」与
+		// 「缺配回退 default」——打 Warn 留痕（与下方 elector created 的
+		// Info 同一 logger 口径）。
+		log.Warn("namespace not configured, falling back to default",
+			"lease", cfg.LeaseName, "namespace", defaultNamespace)
 		ns = defaultNamespace
 	}
 	id := cfg.Identity
