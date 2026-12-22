@@ -164,6 +164,13 @@ func RESTConfig(cfg Config) (*rest.Config, error) {
 	}
 	rc.UserAgent = ua
 	if cfg.InsecureSkipTLSVerify {
+		// 清空 kubeconfig / in-cluster 带入的 CA 再开 Insecure：client-go 的
+		// transport.TLSConfigFor 明确拒绝 HasCA() && Insecure 组合
+		// （"specifying a root certificates file with the insecure flag is
+		// not allowed"），不清空会导致 NewClientset/NewDynamicClient 建传输
+		// 直接报错，InsecureSkipTLSVerify 形同不可用。
+		rc.CAFile = ""
+		rc.CAData = nil
 		rc.Insecure = true
 	}
 	return rc, nil
