@@ -2,6 +2,9 @@ package k8s
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -218,6 +221,70 @@ func TestRESTConfigSingleNegativeFieldLinksBothToDisabled(t *testing.T) {
 				t.Fatalf("QPS/Burst = %v/%v, want -1/-1（#99：禁用限流必须两字段联动，产出的配置要在 client-go 侧可用）", rc.QPS, rc.Burst)
 			}
 		})
+	}
+}
+
+// InsecureSkipTLSVerify 与 kubeconfig 自带 CA 冲突回归：client-go 的
+// transport.TLSConfigFor 拒绝 HasCA() && Insecure，旧实现只设 rc.Insecure
+// 不清 CA，带 CA 的 kubeconfig 建客户端直接报错。钉住清空 CAFile/CAData 后
+// 建传输与真实 TLS 请求均成功。
+func TestRESTConfigInsecureSkipTLSVerifyWithCA(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: srv.Certificate().Raw,
+	})
+	kc := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: %s
+    certificate-authority-data: %s
+  name: test
+contexts:
+- context:
+    cluster: test
+    user: test
+  name: test
+current-context: test
+users:
+- name: test
+  user:
+    token: abc
+`, srv.URL, base64.StdEncoding.EncodeToString(caPEM))
+	p := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(p, []byte(kc), 0o600); err != nil {
+		t.Fatalf("write kubeconfig: %v", err)
+	}
+
+	cfg := Config{KubeconfigPath: p, InsecureSkipTLSVerify: true}
+	rc, err := RESTConfig(cfg)
+	if err != nil {
+		t.Fatalf("RESTConfig: %v", err)
+	}
+	if rc.CAFile != "" || len(rc.CAData) != 0 {
+		t.Errorf("CA not cleared with InsecureSkipTLSVerify: CAFile=%q CAData=%d bytes", rc.CAFile, len(rc.CAData))
+	}
+	if !rc.Insecure {
+		t.Error("rc.Insecure = false, want true")
+	}
+
+	dc, err := NewDynamicClient(cfg)
+	if err != nil {
+		t.Fatalf("NewDynamicClient with CA-bearing kubeconfig + insecure: %v", err)
+	}
+	pods, err := dc.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).
+		Namespace("default").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("TLS List with insecure skip verify err = %v", err)
+	}
+	if pods == nil {
+		t.Fatal("List returned nil list")
 	}
 }
 
