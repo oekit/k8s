@@ -2,6 +2,10 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.8] — 2026-12-23
+
+- fix: InsecureSkipTLSVerify=true 时清空 CAFile/CAData，修复 client-go 建传输冲突
+
 ## [v0.3.7] — 2026-12-20
 
 - fix: leaderelection.Config 十字段补 yaml 标签（形态对齐根 Config，反射测试逐字段钉住）；Namespace 缺配回退 default 打 WARN 留痕（identity Info 同款 logger，三路径测试钉住）（k8s#240）
