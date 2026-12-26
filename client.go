@@ -50,6 +50,9 @@ type Config struct {
 	// UserAgent 是请求 UA（默认 "oekit-k8s"，便于 apiserver 审计归因）。
 	UserAgent string `yaml:"userAgent"`
 	// InsecureSkipTLSVerify 跳过 TLS 校验（仅开发/联调，勿用于生产）。
+	// 对任何 kubeconfig 形态生效（#256）：kubeconfig 加载期即经 ConfigOverrides
+	// 清空 CA 并置 insecure，certificate-authority 指向的文件缺失也不会在
+	// clientcmd ConfirmUsable 校验阶段失败。
 	InsecureSkipTLSVerify bool `yaml:"insecureSkipTLSVerify"`
 }
 
@@ -94,6 +97,7 @@ func RESTConfig(cfg Config) (*rest.Config, error) {
 		if cfg.Context != "" {
 			overrides.CurrentContext = cfg.Context
 		}
+		applyInsecureOverride(overrides, cfg.InsecureSkipTLSVerify)
 		rc, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 			&clientcmd.ClientConfigLoadingRules{ExplicitPath: cfg.KubeconfigPath},
 			overrides).ClientConfig()
@@ -106,7 +110,7 @@ func RESTConfig(cfg Config) (*rest.Config, error) {
 		// in-cluster 自动探测：半注入/借壳环境（CI runner Pod、kubectl exec
 		// 残留 export）里挂载的 kubeconfig 才是本进程想用的凭据；反向
 		// （SA token 可读但身份是环境自带 SA）也不会静默用错凭证（#79）。
-		rc, err = loadDefaultKubeconfig(cfg.Context)
+		rc, err = loadDefaultKubeconfig(cfg.Context, cfg.InsecureSkipTLSVerify)
 		if err != nil {
 			return nil, err
 		}
@@ -124,7 +128,7 @@ func RESTConfig(cfg Config) (*rest.Config, error) {
 			if suspectInCluster {
 				log.Warn("in-cluster config unavailable, falling back to kubeconfig", logx.ErrKey, err)
 			}
-			rc, err = loadDefaultKubeconfig(cfg.Context)
+			rc, err = loadDefaultKubeconfig(cfg.Context, cfg.InsecureSkipTLSVerify)
 			if err != nil {
 				if suspectInCluster {
 					return nil, pkgerrors.Wrapf(err, "k8s: in-cluster config (%v) and kubeconfig fallback", inClusterErr)
@@ -202,14 +206,31 @@ func NewDynamicClient(cfg Config) (dynamic.Interface, error) {
 	return dc, nil
 }
 
+// applyInsecureOverride 把「跳过 TLS 校验」下沉到 clientcmd 的 ConfigOverrides
+// （#256）：必须在 ClientConfig() 装配/ConfirmUsable 校验之前生效，否则
+// certificate-authority 指向的文件缺失时加载直接失败，走不到 rest.Config
+// 装配后的 CA 清空。非 zero 的 InsecureSkipTLSVerify 会让 clientcmd 用
+// overrides.ClusterInfo 整体替换合并后的 ClusterInfo（client_config.go
+// mergeCluster），因此同时显式给出空 CA/CA 数据即可清掉 kubeconfig 自带的 CA，
+// 规避 client-go 的 HasCA && Insecure 拒绝。
+func applyInsecureOverride(overrides *clientcmd.ConfigOverrides, insecure bool) {
+	if !insecure {
+		return
+	}
+	overrides.ClusterInfo.InsecureSkipTLSVerify = true
+	overrides.ClusterInfo.CertificateAuthority = ""
+	overrides.ClusterInfo.CertificateAuthorityData = nil
+}
+
 // loadDefaultKubeconfig 按默认规则加载 kubeconfig：KUBECONFIG 环境变量
 // （可多路径冒号分隔）→ ~/.kube/config。
-func loadDefaultKubeconfig(contextName string) (*rest.Config, error) {
+func loadDefaultKubeconfig(contextName string, insecure bool) (*rest.Config, error) {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	overrides := &clientcmd.ConfigOverrides{}
 	if contextName != "" {
 		overrides.CurrentContext = contextName
 	}
+	applyInsecureOverride(overrides, insecure)
 	rc, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		loadingRules, overrides).ClientConfig()
 	if err != nil {
