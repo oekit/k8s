@@ -414,3 +414,72 @@ func sweepMetricObserved(events []sweepMetricEvent) bool {
 	}
 	return false
 }
+
+// #264 回归：Run(nil, ...) 必须把 nil ctx 归一为 context.Background()
+// （contextx.OrBackground 口径）。修复前：le.Run(nil) 在 client-go acquire 的
+// context.WithCancel(nil) panic「cannot create context from nil parent」，随后
+// OnStoppedLeading 包装闭包内的 ctx.Err() 与返回路径的 ctx.Err() 触发二次 nil
+// 解引用。修复后：OnStartedLeading 收到非 nil 且未取消的 ctx；放弃领导权时
+// OnStoppedLeading 包装闭包不 panic 且回调正常触发；Run 返回
+// ErrLostLeadership。panic 经 recover 转成错误响应，旧实现上本用例确定性
+// FAIL（而非炸掉整个测试进程），便于拿到可读的红色证据。
+func TestRunNilCtx_NormalizedToBackground(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	var failRenew atomic.Bool
+	client.PrependReactor("update", "leases",
+		func(_ clienttesting.Action) (bool, runtime.Object, error) {
+			if failRenew.Load() {
+				return true, nil, errors.New("lease update boom")
+			}
+			return false, nil, nil
+		})
+	started := make(chan context.Context, 1)
+	stopped := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Errorf("Run(nil, ...) panicked: %v", p)
+			}
+		}()
+		var nilCtx context.Context
+		done <- Run(nilCtx, client, Config{
+			LeaseName:     "app",
+			Identity:      "e1",
+			LeaseDuration: 2 * time.Second,
+			RenewDeadline: time.Second,
+			RetryPeriod:   200 * time.Millisecond,
+			OnStartedLeading: func(ctx context.Context) {
+				started <- ctx
+				failRenew.Store(true)
+			},
+			OnStoppedLeading: func() { stopped <- struct{}{} },
+		})
+	}()
+	select {
+	case ctx := <-started:
+		if ctx == nil {
+			t.Fatal("OnStartedLeading received nil ctx (#264: nil ctx must be normalized to context.Background())")
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("OnStartedLeading ctx already done: %v (normalized Background ctx must stay live)", ctx.Err())
+		}
+	case err := <-done:
+		t.Fatalf("Run(nil, ...) returned before leading: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("not elected in time")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrLostLeadership) {
+			t.Fatalf("Run(nil, ...) = %v, want ErrLostLeadership (#264)", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run(nil, ...) did not return after leadership loss")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnStoppedLeading not invoked")
+	}
+}
