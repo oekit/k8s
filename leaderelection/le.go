@@ -324,7 +324,9 @@ func (r *renewRecorder) lost() bool {
 // Run 参与选主并阻塞：当选后 OnStartedLeading 在独立 goroutine 中运行；
 // 失去领导权或 ctx 取消时返回，退出原因通过返回值上抛——失权退出（续约
 // 失败放弃领导权）返回 ErrLostLeadership，ctx 取消返回 ctx.Err()（含从未
-// 当选就因取消退出的场景）。失权与 ctx 取消并存时失权优先（真实失败优先
+// 当选就因取消退出的场景）。ctx 为 nil 时归一为 context.Background()
+// （永不取消，#264），不再触发 client-go acquire panic 或 ctx.Err() nil
+// 解引用。失权与 ctx 取消并存时失权优先（真实失败优先
 // 于取消副作用，workflow#61 分类口径，#81）：续约失败与取消同窗（续约
 // 已在失败、RenewDeadline 窗口内触发关停）按失权上抛，ctx 取消信息仅留
 // 在报文，errors.Is(err, context.Canceled) 不成立——失权副本不得被消费方
@@ -333,6 +335,14 @@ func (r *renewRecorder) lost() bool {
 // 先于返回触发；退出原因以 Run 的返回值为准。Run 内部已管理 goroutine，
 // 禁止裸并发调用同一 elector。
 func Run(ctx context.Context, client kubernetes.Interface, cfg Config) error {
+	// #264：nil ctx 归一为 context.Background()（矩阵 nil ctx 归一口径，
+	// contextx.OrBackground）。此前 Run 全程无归一：le.Run(nil) 在 client-go
+	// acquire 的 context.WithCancel(nil) panic「cannot create context from nil
+	// parent」，随后 OnStoppedLeading 包装闭包内与返回路径的 ctx.Err() 二次
+	// nil 解引用。归一后 OnStoppedLeading 包装闭包、le.Run 与返回路径三处
+	// 均读取非 nil ctx；nil ctx 语义为永不取消的后台 ctx（退出仍可经失权
+	// 路径发生）。
+	ctx = contextx.OrBackground(ctx)
 	// 失权判定放在事件同刻（#81）：① OnStoppedLeading 触发瞬间 ctx 尚在，
 	// 即 client-go 已放弃领导权（续约失败语义）；② 续约失败在飞由
 	// renewRecorder 在续约失败事件时刻入账，覆盖「续约失败与取消同窗」——
