@@ -3,8 +3,8 @@ module github.com/oekit/k8s
 go 1.26.0
 
 require (
-	github.com/oekit/logx v0.20.0
-	github.com/oekit/pkg v0.94.0
+	github.com/oekit/logx v0.20.1
+	github.com/oekit/pkg v0.94.1
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
