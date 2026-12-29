@@ -2,6 +2,12 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.10] — 2026-12-29
+
+- leaderelection.Run 入口 nil ctx 归一，修复 client-go acquire panic 与 OnStoppedLeading 包装闭包 ctx.Err() 二次解引用（#264）
+
+关联问题单：k8s#264。
+
 ## [v0.3.9] — 2026-12-26
 
 - InsecureSkipTLSVerify 下沉 ConfigOverrides 并清 CA，解决 missing CA kubeconfig（#256）
