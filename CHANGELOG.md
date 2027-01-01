@@ -2,6 +2,10 @@
 
 所有 notable 变更记录如下。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [v0.3.11] — 2027-01-01
+
+- 矩阵依赖地板对齐：logx v0.20.0 → v0.20.2、pkg v0.94.0 → v0.94.4；无 API 变更
+
 ## [v0.3.10] — 2026-12-29
 
 - leaderelection.Run 入口 nil ctx 归一，修复 client-go acquire panic 与 OnStoppedLeading 包装闭包 ctx.Err() 二次解引用（#264）
